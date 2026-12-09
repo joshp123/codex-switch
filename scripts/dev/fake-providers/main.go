@@ -218,9 +218,10 @@ type providers struct {
 // Usage credits are drawn as OpenAI draws them: once an account's included
 // allowance is used up (limited), each model request draws
 // creditsPerModelRequest while the balance is above zero, and the balance can
-// go below zero. While it is above zero, usage reads report the account
-// allowed and not at its limit, with the weekly window used up. An account
-// without a usage-credits line reports no balance.
+// go below zero. Usage reads report the account not allowed and at its limit
+// all the while, with the weekly window used up, as OpenAI reported a Plus
+// account whose requests it served from usage credits on 9 December 2026. An
+// account without a usage-credits line reports no balance.
 //
 // Stored Claude resets are listed as Anthropic lists them: only to the Claude
 // Code command line, by its User-Agent, and only to a release new enough. Any
@@ -634,7 +635,7 @@ func writeJSON(writer http.ResponseWriter, status int, body []byte) {
 // openAIUsage is an account's weekly allowance as wham/usage reports it. A
 // limited week still resets when the week ends. An account a credit reset has
 // used nothing, and its week starts at its first request. A limited account
-// with usage credits above zero is allowed and not at its limit.
+// is not allowed and at its limit, whatever usage credits it holds.
 func openAIUsage(controls controls, alias string, reset bool, availableCredits int, creditBalance *float64) (float64, []byte) {
 	used, limited := 10.0, controls.limited[alias] && !reset
 	if level, set := controls.weeklyUsed[alias]; set {
@@ -657,7 +658,7 @@ func openAIUsage(controls controls, alias string, reset bool, availableCredits i
 	if !limited && (controls.weeklyIdle[alias] || reset) {
 		used, resetAt = 0, now+604800
 	}
-	allowed := !limited || (creditBalance != nil && *creditBalance > 0)
+	allowed := !limited
 	credits := ""
 	if creditBalance != nil {
 		credits = fmt.Sprintf(`,"credits":{"has_credits":%t,"unlimited":false,"balance":"%s"}`, *creditBalance > 0, strconv.FormatFloat(*creditBalance, 'f', -1, 64))

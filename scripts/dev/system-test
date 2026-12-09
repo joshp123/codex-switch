@@ -1787,8 +1787,8 @@ def usage_credits_wait_while_an_account_has_included_allowance(system):
     system.record_codex_task('work on included allowance', task.thread)
     if rig.pinned_account(task.thread) != 'account-3' or draws() or STARTS_DRAWING in rig.proxy_log():
         raise Failure(f'The task went to {rig.pinned_account(task.thread)}; OpenAI drew usage credits {draws()}.')
-    return ('account-1 and account-2 used up their weekly allowance; OpenAI still reported both allowed, as it does while an '
-            'account holds usage credits. The task went to account-3, which had allowance left, and no usage credits were drawn.')
+    return ('account-1 and account-2 used up their weekly allowance; both held usage credits OpenAI would have '
+            'drawn. The task went to account-3, which had allowance left, and no usage credits were drawn.')
 
 
 def usage_credits_are_drawn_when_every_allowance_is_out(system):

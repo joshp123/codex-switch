@@ -59,28 +59,29 @@ func (router *TaskRouter) allowanceRule(fact accounts.AccountRoutingFact, modelS
 		return problem, creditDraw{whyNotDrawing: problem.Reason}, nil
 	}
 	now := router.currentTime().UTC()
-	if reason := accounts.ReserveUnavailableReason(fact, now); reason != "" {
-		return AccountUnavailability{Reason: reason}, creditDraw{whyNotDrawing: reason}, nil
-	}
+	reason := accounts.ReserveUnavailableReason(fact, now)
 	if fact.Provider == accounts.ProviderClaude {
+		if reason != "" {
+			return AccountUnavailability{Reason: reason}, creditDraw{whyNotDrawing: reason}, nil
+		}
 		reason, resetsAt := accounts.ClaudeUnavailableReason(fact, modelSlug, now)
 		return AccountUnavailability{Reason: reason, Until: resetsAt}, creditDraw{}, nil
 	}
-	if !fact.AllowanceSample.ObservedAt.IsZero() {
-		// OpenAI reports an account allowed while it draws usage credits, so
-		// only the weekly window says whether included allowance is left.
+	if reason == "" && !fact.AllowanceSample.ObservedAt.IsZero() {
 		if _, known := accounts.AnalyseAllowance(fact.AllowanceSample, fact.AccountState, now, accounts.Weekly); !known {
-			reason := "OpenAI's allowance reading gives no current weekly allowance"
-			return AccountUnavailability{Reason: reason}, creditDraw{whyNotDrawing: reason}, nil
+			reason = "OpenAI's allowance reading gives no current weekly allowance"
 		}
 	}
-	credits := creditDraw{whyNotDrawing: "its included allowance is available again"}
-	for _, kind := range []accounts.AllowanceWindowKind{accounts.FiveHours, accounts.Weekly} {
-		window, known := accounts.AnalyseAllowance(fact.AllowanceSample, fact.AccountState, now, kind)
-		if !known || window.FreePercent > 0 {
-			continue
+	usedUp, isUsedUp := includedAllowanceUsedUp(fact, now)
+	if reason != "" {
+		// An account held back, or without a weekly window, draws no usage credits.
+		if fact.AccountState == accounts.AccountLimited {
+			return usedUp, creditDraw{whyNotDrawing: reason}, nil
 		}
-		usedUp := AccountUnavailability{Reason: fmt.Sprintf("%s allowance used up", kind), Until: window.ResetsAt}
+		return AccountUnavailability{Reason: reason}, creditDraw{whyNotDrawing: reason}, nil
+	}
+	credits := creditDraw{whyNotDrawing: "its included allowance is available again"}
+	if isUsedUp {
 		if !creditsAllowed {
 			return usedUp, creditDraw{whyNotDrawing: usedUp.Reason}, nil
 		}
@@ -96,7 +97,6 @@ func (router *TaskRouter) allowanceRule(fact accounts.AccountRoutingFact, modelS
 			return usedUp, creditDraw{whyNotDrawing: problem}, err
 		}
 		credits = creditDraw{draws: true}
-		break
 	}
 	if fact.AccountState == accounts.AccountReady && fact.AllowanceSample.Allowed && !fact.AllowanceSample.LimitReached {
 		// A provider read begun before exhaustion cannot supersede that exhaustion.
@@ -123,6 +123,24 @@ func (router *TaskRouter) allowanceRule(fact accounts.AccountRoutingFact, modelS
 		return AccountUnavailability{Reason: "does not offer " + modelSlug}, credits, nil
 	}
 	return AccountUnavailability{DrawsCredits: credits.draws}, credits, nil
+}
+
+// includedAllowanceUsedUp says whether a Codex account has used up the
+// allowance its plan includes, and until when. OpenAI then reports the account
+// at its usage limit, and still serves its requests while it holds usage
+// credits, drawing them. It refuses a request only once those are gone too,
+// which the relay reports; see ReportExhaustedTurn.
+func includedAllowanceUsedUp(fact accounts.AccountRoutingFact, now time.Time) (AccountUnavailability, bool) {
+	if fact.AccountState == accounts.AccountLimited {
+		return AccountUnavailability{Reason: "OpenAI reports its usage limit reached", Until: latestReset(fact.AllowanceSample)}, true
+	}
+	for _, kind := range []accounts.AllowanceWindowKind{accounts.FiveHours, accounts.Weekly} {
+		window, known := accounts.AnalyseAllowance(fact.AllowanceSample, fact.AccountState, now, kind)
+		if known && window.FreePercent <= 0 {
+			return AccountUnavailability{Reason: fmt.Sprintf("%s allowance used up", kind), Until: window.ResetsAt}, true
+		}
+	}
+	return AccountUnavailability{}, false
 }
 
 // creditDrawProblem says why a Codex account whose included allowance is
@@ -220,9 +238,8 @@ func formatCredits(credits float64) string {
 	return sign + whole
 }
 
-// accountAccessProblem covers what no allowance reset fixes, and the OpenAI
-// limit state. Its Reason is empty when only allowance and reserve remain to
-// check.
+// accountAccessProblem covers what no allowance reset fixes. Its Reason is
+// empty when only allowance and reserve remain to check.
 func accountAccessProblem(fact accounts.AccountRoutingFact) AccountUnavailability {
 	switch {
 	case fact.AccountState == accounts.AccountSignInRequired:
@@ -233,9 +250,7 @@ func accountAccessProblem(fact accounts.AccountRoutingFact) AccountUnavailabilit
 		return AccountUnavailability{Reason: "signed out; run: " + command + fmt.Sprintf("%q", fact.DisplayName)}
 	case !accountCredentialsUsable(fact.Credentials) || fact.AccountState == accounts.AccountCredentialsUnavailable:
 		return AccountUnavailability{Reason: withCause("cannot read its saved login", fact.AccountStateCause)}
-	case fact.Provider != accounts.ProviderClaude && fact.AccountState == accounts.AccountLimited:
-		return AccountUnavailability{Reason: "OpenAI reports its usage limit reached", Until: latestReset(fact.AllowanceSample)}
-	case !fact.AccountState.Eligible() && !(fact.Provider == accounts.ProviderClaude && fact.AccountState == accounts.AccountLimited):
+	case !fact.AccountState.Eligible() && fact.AccountState != accounts.AccountLimited:
 		return AccountUnavailability{Reason: "account state " + string(fact.AccountState)}
 	}
 	return AccountUnavailability{}

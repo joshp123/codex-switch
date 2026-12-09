@@ -52,8 +52,9 @@ type AllowanceSample struct {
 
 // IncludedAllowanceLeft reports whether a Codex account can work on the
 // allowance its plan includes: OpenAI allows it, and no window shared by all
-// models is used up. While an account holds usage credits, OpenAI still
-// reports it allowed once that allowance is used up, and draws the credits.
+// models is used up. Once that allowance is used up OpenAI reports the
+// account not allowed, although it still serves an account that holds usage
+// credits, and draws them.
 func IncludedAllowanceLeft(sample AllowanceSample, now time.Time) bool {
 	if !sample.Allowed || sample.LimitReached {
 		return false

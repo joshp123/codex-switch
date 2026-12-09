@@ -316,7 +316,8 @@ resolve it.
 ### Codex usage credits
 
 OpenAI draws an account's usage credits once its included allowance is used
-up. The proxy sends work to such an account only as a last resort:
+up. It then reports the account at its usage limit, and still serves it. The
+proxy sends work to such an account only as a last resort:
 
 - no Codex account has included allowance left, and
 - on the Mac with automatic resets on, no reset credit is about to be spent.
