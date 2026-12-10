@@ -874,7 +874,7 @@ def update_keeps_the_published_releases_records(system):
 
 
 def update_keys_the_records_a_keyless_release_wrote(system):
-    """Records the last release before account keys wrote by folder name, including those it writes while it drains, keep their contents and take their account keys, and a task it pinned keeps its account"""
+    """Records the last release before account keys wrote by folder name keep their contents and take their account keys, and a task it pinned keeps its account"""
     goal = rig.Goal('keyless-goal', SLEEPING_GOAL)
     task = rig.CodexTask('keyless-task', 'Reply with the word before.').finish()
     system.record_codex_task(task.name, task.thread)
@@ -900,22 +900,27 @@ def update_keys_the_records_a_keyless_release_wrote(system):
         raise Failure(f'The update command failed: {rig.read("logs/keyless-update.err")[-400:]}')
     if errors:
         raise Failure(f'The update completed, but Codex showed {describe_errors(errors)}.')
-    return require_records_kept_and_keyed(before, goal.thread, f'{rig.KEYLESS_RELEASE_TAG}, the last release before account keys,')
+    return require_records_kept_and_keyed(before, goal.thread, f'{rig.KEYLESS_RELEASE_TAG}, the last release before account keys,', keys_its_records=False)
 
 
 # Columns the old release changes in place while it drains: a day's request counts only grow.
 GROWING_COLUMNS = {'model_request_counts': ('requests', 'successful', 'failed', 'interrupted')}
 
 
-def require_records_kept_and_keyed(before, goal_thread, writer):
+def require_records_kept_and_keyed(before, goal_thread, writer, keys_its_records=True):
     """Every record the old release wrote before an update is still there after it with the same contents, and every
-    record of a signed-in account carries that account's key: the one it had, or the one its folder gives it."""
+    record of a signed-in account carries that account's key: the one it had, or the one its folder gives it. A
+    release that keys no record leaves those it writes while it drains without one until the proxy next starts; the
+    proxy finds their account by its folder."""
     signed_in = lambda folder: rig.account_key(folder) is not None
-    rig.wait_for(lambda: all(row['account_key'] is not None for row in rig.account_records().values() if signed_in(row['account_name'])),
+    must_be_keyed = lambda record: keys_its_records or record in before
+    rig.wait_for(lambda: all(row['account_key'] is not None for record, row in rig.account_records().items()
+                             if signed_in(row['account_name']) and must_be_keyed(record)),
                  f'the new proxy to record account keys on the records {writer} wrote', timeout=30)
     after = rig.account_records()
     wrong = [f'{table} {identity}: {row["account_name"]} has {row["account_key"]}' for (table, identity), row in after.items()
-             if signed_in(row['account_name']) and row['account_key'] != rig.account_key(row['account_name'])]
+             if signed_in(row['account_name']) and row['account_key'] != rig.account_key(row['account_name'])
+             and (must_be_keyed((table, identity)) or row['account_key'] is not None)]
     if wrong:
         raise Failure('Records with the wrong account key, or none: ' + '; '.join(wrong[:10]))
     changed = []

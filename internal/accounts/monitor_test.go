@@ -358,6 +358,39 @@ func TestAccountMonitorWakesAtNextReadDeadline(t *testing.T) {
 	}
 }
 
+// An account's balance is read often only while work may draw it. A free
+// account that holds usage credits reports no weekly window, so routing sends
+// it no work, and it is read at the usual interval.
+func TestOnlyAnAccountWorkMayDrawCreditsFromHasItsBalanceReadOften(t *testing.T) {
+	balance := 62500.0
+	now := time.Now()
+	for name, test := range map[string]struct {
+		sample   AllowanceSample
+		interval time.Duration
+	}{
+		"free plan with allowance left": {AllowanceSample{Allowed: true, ObservedAt: now, CreditBalance: &balance, Windows: []ReportedWindow{
+			{DurationSeconds: 30 * 86400, ResetsAt: now.Add(30 * 24 * time.Hour)}}}, accountReadInterval},
+		"free plan at its limit": {AllowanceSample{LimitReached: true, ObservedAt: now, CreditBalance: &balance, Windows: []ReportedWindow{
+			{UsedPercent: 100, DurationSeconds: 30 * 86400, ResetsAt: now.Add(24 * time.Hour)}}}, accountReadInterval},
+		"at its limit": {AllowanceSample{LimitReached: true, ObservedAt: now, CreditBalance: &balance, Windows: []ReportedWindow{
+			{UsedPercent: 100, DurationSeconds: 7 * 86400, ResetsAt: now.Add(24 * time.Hour)}}}, requestedAccountReadInterval},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := t.TempDir()
+			account := writeAccountFixture(t, filepath.Join(data, "account-1"), "credit-user", "credit@example.test", unexpiringAccessToken("credit-user"))
+			origin, _ := url.Parse("http://127.0.0.1")
+			monitor := NewMonitor(data, origin, "", http.DefaultClient, monitorTestDatabase(t))
+			monitored := monitor.monitoredAccountLocked(account)
+			monitored.fact.AllowanceSample = test.sample
+			monitored.lastReadStarted = time.Now().Add(-time.Second)
+			var pending sync.WaitGroup
+			if got, want := monitor.startDueReads(t.Context(), &pending, false), monitored.lastReadStarted.Add(test.interval); !got.Equal(want) {
+				t.Fatalf("next read in %s, want %s", got.Sub(monitored.lastReadStarted), test.interval)
+			}
+		})
+	}
+}
+
 func TestAccountMonitorWaitsWhileOverdueReadIsInFlight(t *testing.T) {
 	data := t.TempDir()
 	account := writeAccountFixture(t, filepath.Join(data, "account-1"), "inflight-user", "inflight@example.test", unexpiringAccessToken("inflight-user"))

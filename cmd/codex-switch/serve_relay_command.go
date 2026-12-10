@@ -99,8 +99,7 @@ func serveRelay(tcpListenAddress string) {
 		log.Fatal(err)
 	}
 	// An earlier build records an account by its folder alone. Its records take
-	// the account's key before this process serves, and the account monitor
-	// does the same for records the previous proxy writes while it drains.
+	// the account's key before this process serves.
 	if synced, err := accountapi.RecordAccountKeys(dataDir(), storeDatabase); err != nil {
 		log.Printf("could not record account keys: %v", err)
 	} else if synced > 0 {

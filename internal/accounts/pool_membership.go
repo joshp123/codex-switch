@@ -226,8 +226,9 @@ func rememberPoolAccount(database *store.StoreDatabase, account PoolAccount) err
 // recorded by earlier builds their key, and sets each record's key to the key
 // of its folder: earlier builds write records with only a folder name, and move
 // a task's pin to another folder without changing its key. It returns how many
-// records it changed. The proxy runs it whenever it reads the pool: an earlier
-// build may write while an update switches proxies, or after a rollback.
+// records it changed. The proxy runs it when it starts. Records an earlier
+// build writes after that, while it drains, take their key at the next start;
+// until then reads find their account by its folder.
 func RecordAccountKeys(dataDirectory string, database *store.StoreDatabase) (int64, error) {
 	pool, err := ReadPool(dataDirectory)
 	if err != nil {
@@ -237,10 +238,21 @@ func RecordAccountKeys(dataDirectory string, database *store.StoreDatabase) (int
 }
 
 func recordAccountKeys(pool []PoolAccount, database *store.StoreDatabase) (int64, error) {
-	identities, err := database.ReadAccountIdentities()
-	if err != nil {
+	if _, err := recordAccountIdentities(pool, database); err != nil {
 		return 0, err
 	}
+	return database.SyncAccountKeys()
+}
+
+// recordAccountIdentities records which folder holds which account, and gives
+// accounts recorded by earlier builds their key. It reports whether any
+// record changed, which leaves that folder's other records to sync.
+func recordAccountIdentities(pool []PoolAccount, database *store.StoreDatabase) (bool, error) {
+	identities, err := database.ReadAccountIdentities()
+	if err != nil {
+		return false, err
+	}
+	changed := false
 	recorded := make(map[string]store.AccountIdentity, len(identities))
 	for _, identity := range identities {
 		recorded[identity.AccountFolder] = identity
@@ -251,8 +263,9 @@ func recordAccountKeys(pool []PoolAccount, database *store.StoreDatabase) (int64
 			continue
 		}
 		if err := rememberPoolAccount(database, account); err != nil {
-			return 0, err
+			return false, err
 		}
+		changed = true
 		delete(recorded, account.Folder)
 	}
 	for _, identity := range recorded {
@@ -261,10 +274,11 @@ func recordAccountKeys(pool []PoolAccount, database *store.StoreDatabase) (int64
 		}
 		identity.AccountKey = AccountKeyFor(providerOfAccountID(identity.ProviderAccountID), identity.Email)
 		if err := database.RememberAccountIdentity(identity); err != nil {
-			return 0, err
+			return false, err
 		}
+		changed = true
 	}
-	return database.SyncAccountKeys()
+	return changed, nil
 }
 
 func restoreAccountAfterFailedRemoval(removedPath, activePath string) error {

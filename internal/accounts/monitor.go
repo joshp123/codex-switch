@@ -162,17 +162,27 @@ func (monitor *Monitor) startDueReads(ctx context.Context, reads *sync.WaitGroup
 		log.Printf("could not read the account pool: %v", err)
 		return now.Add(monitor.readInterval)
 	}
-	if synced, err := recordAccountKeys(pool, monitor.storeDatabase); err != nil {
+	// Setting the keys reads every stored record, so it follows only a change
+	// to an account's own record. Every read finds a record's account by its
+	// folder; see store.StoredAccountKey.
+	changed, err := recordAccountIdentities(pool, monitor.storeDatabase)
+	var synced int64
+	if err == nil && changed {
+		synced, err = monitor.storeDatabase.SyncAccountKeys()
+	}
+	if err != nil {
 		log.Printf("could not record account keys: %v", err)
 	} else if synced > 0 {
-		log.Printf("set the account key on %d records an earlier build wrote or moved", synced)
+		log.Printf("set the account key on %d records", synced)
 	}
 	monitor.mutex.Lock()
 	defer monitor.mutex.Unlock()
 	for _, account := range pool {
 		monitored := monitor.monitoredAccountLocked(account)
 		interval := monitor.readInterval
-		if readRequested || (monitored.fact.AllowanceSample.CreditBalance != nil && *monitored.fact.AllowanceSample.CreditBalance > 2000 && !IncludedAllowanceLeft(monitored.fact.AllowanceSample, now)) {
+		// While work may draw an account's usage credits, its balance is read
+		// often, so that new work stops soon after it reaches the cutoff.
+		if readRequested || usageCreditsMayBeDrawn(monitored.fact.AllowanceSample, now) {
 			interval = min(interval, requestedAccountReadInterval)
 		}
 		if monitored.reading || now.Sub(monitored.lastReadStarted) < interval {

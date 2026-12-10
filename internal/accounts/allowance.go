@@ -56,16 +56,28 @@ type AllowanceSample struct {
 // account not allowed, although it still serves an account that holds usage
 // credits, and draws them.
 func IncludedAllowanceLeft(sample AllowanceSample, now time.Time) bool {
+	_, weeklyKnown := AnalyseAllowance(sample, AccountReady, now, Weekly)
+	return weeklyKnown && !includedAllowanceUsedUp(sample, now)
+}
+
+// usageCreditsMayBeDrawn reports whether routing may send work to a Codex
+// account to draw its usage credits: it reports a weekly window, its included
+// allowance is used up, and its balance is above the cutoff for new work.
+func usageCreditsMayBeDrawn(sample AllowanceSample, now time.Time) bool {
+	_, weeklyKnown := AnalyseAllowance(sample, AccountReady, now, Weekly)
+	return weeklyKnown && sample.CreditBalance != nil && *sample.CreditBalance > 2000 && includedAllowanceUsedUp(sample, now)
+}
+
+// includedAllowanceUsedUp reports whether OpenAI reports a Codex account at
+// its limit, or a window shared by all models used up.
+func includedAllowanceUsedUp(sample AllowanceSample, now time.Time) bool {
 	if !sample.Allowed || sample.LimitReached {
-		return false
-	}
-	if _, known := AnalyseAllowance(sample, AccountReady, now, Weekly); !known {
-		return false
+		return true
 	}
 	for _, window := range sample.Windows {
 		if window.ModelID == "" && window.ModelName == "" && window.UsedPercent >= 100 && window.ResetsAt.After(now) {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
