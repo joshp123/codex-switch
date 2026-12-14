@@ -26,8 +26,9 @@ type AccountUnavailability struct {
 	DrawsCredits bool
 }
 
-// usageCreditFloor stops new work; in-flight work can finish below this balance.
-const usageCreditFloor = 2000
+// usageCreditFloor is the default floor for stopping new work; in-flight work
+// can finish below it.
+const usageCreditFloor = accounts.DefaultUsageCreditFloor
 
 // LogText is the reason as the proxy log writes it.
 func (unavailability AccountUnavailability) LogText() string {
@@ -85,10 +86,13 @@ func (router *TaskRouter) allowanceRule(fact accounts.AccountRoutingFact, modelS
 		if !creditsAllowed {
 			return usedUp, creditDraw{whyNotDrawing: usedUp.Reason}, nil
 		}
-		// A balance seen below 1,000 ends the account's credit drawing for the
-		// week, whatever it reports later. Its included allowance is untouched.
-		if fact.CreditBalanceBlockedUntil.After(now) {
-			lowBalance := "usage credit balance fell below 1,000"
+		// A balance seen below half the floor (1,000 for the default 2,000
+		// floor) ends the account's credit drawing for the week, whatever it
+		// reports later. Its included allowance is untouched. Disabled when the
+		// floor is 0 or 1.
+		stopThreshold := accounts.UsageCreditStopThreshold(fact.EffectiveUsageCreditFloor())
+		if stopThreshold > 0 && fact.CreditBalanceBlockedUntil.After(now) {
+			lowBalance := fmt.Sprintf("usage credit balance fell below %s", formatCredits(float64(stopThreshold)))
 			usedUp.Reason += ", and its " + lowBalance
 			return usedUp, creditDraw{whyNotDrawing: lowBalance}, nil
 		}
@@ -172,8 +176,9 @@ func (router *TaskRouter) creditDrawProblem(fact accounts.AccountRoutingFact, mo
 	if router.accountFacts.ResetCreditComesFirst() {
 		return "a reset credit is about to be spent, and reset credits expire sooner", nil
 	}
-	if *balance <= usageCreditFloor {
-		return fmt.Sprintf("the balance reached the %s cutoff", formatCredits(usageCreditFloor)), nil
+	floor := float64(fact.EffectiveUsageCreditFloor())
+	if *balance <= floor {
+		return fmt.Sprintf("the balance reached the %s cutoff", formatCredits(floor)), nil
 	}
 	return "", nil
 }
@@ -218,8 +223,9 @@ func (router *TaskRouter) noteCreditDrawStart(accountKey store.AccountKey, model
 	router.drawingCredits[accountKey] = true
 	router.creditDrawMutex.Unlock()
 	if !drew {
+		floor := float64(fact.EffectiveUsageCreditFloor())
 		log.Printf("%s starts drawing its usage credits at %s: no account has included allowance left and no reset credit is about to be spent. New work stops at %s.",
-			fact.DisplayName, formatCredits(*fact.AllowanceSample.CreditBalance), formatCredits(usageCreditFloor))
+			fact.DisplayName, formatCredits(*fact.AllowanceSample.CreditBalance), formatCredits(floor))
 	}
 	return nil
 }

@@ -40,7 +40,9 @@ type AccountRoutingFact struct {
 	AccountStateCause         error
 	AllowanceSample           AllowanceSample
 	CreditBalanceBlockedUntil time.Time
-	ResetCredits              []ResetCredit
+	// UsageCreditFloor overrides DefaultUsageCreditFloor when non-nil.
+	UsageCreditFloor *int
+	ResetCredits     []ResetCredit
 	ResetCreditsReadAt        time.Time
 	RefreshedAt               time.Time
 	// Nil means the catalogue has not been observed; an empty slice means no models.
@@ -177,12 +179,16 @@ func (monitor *Monitor) startDueReads(ctx context.Context, reads *sync.WaitGroup
 	}
 	monitor.mutex.Lock()
 	defer monitor.mutex.Unlock()
+	creditFloor, floorErr := UsageCreditFloor(monitor.dataDirectory)
+	if floorErr != nil {
+		creditFloor = DefaultUsageCreditFloor
+	}
 	for _, account := range pool {
 		monitored := monitor.monitoredAccountLocked(account)
 		interval := monitor.readInterval
 		// While work may draw an account's usage credits, its balance is read
 		// often, so that new work stops soon after it reaches the cutoff.
-		if readRequested || usageCreditsMayBeDrawn(monitored.fact.AllowanceSample, now) {
+		if readRequested || usageCreditsMayBeDrawn(monitored.fact.AllowanceSample, now, creditFloor) {
 			interval = min(interval, requestedAccountReadInterval)
 		}
 		if monitored.reading || now.Sub(monitored.lastReadStarted) < interval {
@@ -275,6 +281,10 @@ func (monitor *Monitor) ReadAccountRoutingFacts() ([]AccountRoutingFact, error) 
 	if err != nil {
 		return nil, err
 	}
+	creditFloor, floorErr := UsageCreditFloor(monitor.dataDirectory)
+	if floorErr != nil {
+		return nil, floorErr
+	}
 	monitor.mutex.Lock()
 	defer monitor.mutex.Unlock()
 	facts := make([]AccountRoutingFact, 0, len(pool))
@@ -284,6 +294,13 @@ func (monitor *Monitor) ReadAccountRoutingFacts() ([]AccountRoutingFact, error) 
 			fact := monitored.fact
 			fact.DisplayName = account.DisplayName
 			fact.Reserve = account.Reserve
+			if fact.Provider != ProviderClaude {
+				floor := creditFloor
+				fact.UsageCreditFloor = &floor
+				if UsageCreditStopThreshold(floor) == 0 {
+					fact.CreditBalanceBlockedUntil = time.Time{}
+				}
+			}
 			if fact.Reserve != monitored.fact.Reserve {
 				if change := describeAccountAvailabilityChange(monitored.fact, fact, account.Email); change != "" {
 					log.Print(change)

@@ -60,3 +60,71 @@ func TestWorkDrawsUsageCreditsOfAnAccountOpenAIReportsAtItsLimit(t *testing.T) {
 		t.Fatalf("an account at its limit without usage credits got %v; want a wait", err)
 	}
 }
+
+func TestConfigurableUsageCreditFloorAllowsDrainingToZero(t *testing.T) {
+	database, err := store.OpenStoreDatabase(filepath.Join(t.TempDir(), "routing.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.CloseStoreDatabase()
+	rememberTestAccounts(t, database, "plus")
+
+	now := time.Now()
+	balance := 1990.4
+	zeroFloor := 0
+	weekEnds := now.Add(48 * time.Hour)
+	facts := capacityWaitFacts{
+		{
+			AccountKey: "plus", DisplayName: "Codex 1",
+			Credentials:               accounts.Credentials{AccessToken: "test", AccountID: "plus"},
+			AccountState:              accounts.AccountLimited,
+			SupportedModelSlugs:       []string{"astra"},
+			RefreshedAt:               now,
+			UsageCreditFloor:          &zeroFloor,
+			CreditBalanceBlockedUntil: weekEnds, // ignored when floor is 0 (stop threshold disabled)
+			AllowanceSample: accounts.AllowanceSample{
+				LimitReached: true, ObservedAt: now, CreditBalance: &balance,
+				Windows: []accounts.ReportedWindow{
+					{DurationSeconds: 5 * 3600, ResetsAt: now.Add(5 * time.Hour)},
+					{UsedPercent: 100, DurationSeconds: 7 * 86400, ResetsAt: weekEnds},
+				},
+			},
+		},
+	}
+	router := CreateTaskRouter(database, facts)
+
+	decision, err := router.RouteForTask("task", store.ModelTurnWorkKind, "astra")
+	if err != nil || decision.AccountKey != "plus" {
+		t.Fatalf("with floor 0 and balance 1990.4 got %q (%v); want plus", decision.AccountKey, err)
+	}
+
+	// Still draws down to 1 credit when floor is 0.
+	balance = 1
+	decision, err = router.RouteForTask("task-2", store.ModelTurnWorkKind, "astra")
+	if err != nil || decision.AccountKey != "plus" {
+		t.Fatalf("with floor 0 and balance 1 got %q (%v); want plus", decision.AccountKey, err)
+	}
+
+	// Stops at 0.
+	balance = 0
+	if _, err = router.RouteForTask("task-3", store.ModelTurnWorkKind, "astra"); !errors.Is(err, ErrNoAvailableAccount) {
+		t.Fatalf("at balance 0 with floor 0 got %v; want wait", err)
+	}
+
+	// Custom non-zero floor (500) stops at 500 and respects low-balance block (< 250).
+	customFloor := 500
+	facts[0].UsageCreditFloor = &customFloor
+	balance = 600
+	if _, err = router.RouteForTask("task-4", store.ModelTurnWorkKind, "astra"); !errors.Is(err, ErrNoAvailableAccount) || !strings.Contains(err.Error(), "below 250") {
+		t.Fatalf("with blocked balance and floor 500 got %v; want wait mentioning below 250", err)
+	}
+	facts[0].CreditBalanceBlockedUntil = time.Time{}
+	decision, err = router.RouteForTask("task-5", store.ModelTurnWorkKind, "astra")
+	if err != nil || decision.AccountKey != "plus" {
+		t.Fatalf("with floor 500 and balance 600 got %q (%v); want plus", decision.AccountKey, err)
+	}
+	balance = 500
+	if _, err = router.RouteForTask("task-6", store.ModelTurnWorkKind, "astra"); !errors.Is(err, ErrNoAvailableAccount) {
+		t.Fatalf("at balance 500 with floor 500 got %v; want wait", err)
+	}
+}

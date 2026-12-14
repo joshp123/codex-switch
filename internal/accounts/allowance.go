@@ -63,9 +63,9 @@ func IncludedAllowanceLeft(sample AllowanceSample, now time.Time) bool {
 // usageCreditsMayBeDrawn reports whether routing may send work to a Codex
 // account to draw its usage credits: it reports a weekly window, its included
 // allowance is used up, and its balance is above the cutoff for new work.
-func usageCreditsMayBeDrawn(sample AllowanceSample, now time.Time) bool {
+func usageCreditsMayBeDrawn(sample AllowanceSample, now time.Time, floor int) bool {
 	_, weeklyKnown := AnalyseAllowance(sample, AccountReady, now, Weekly)
-	return weeklyKnown && sample.CreditBalance != nil && *sample.CreditBalance > 2000 && includedAllowanceUsedUp(sample, now)
+	return weeklyKnown && sample.CreditBalance != nil && *sample.CreditBalance > float64(floor) && includedAllowanceUsedUp(sample, now)
 }
 
 // includedAllowanceUsedUp reports whether OpenAI reports a Codex account at

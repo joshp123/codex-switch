@@ -324,10 +324,14 @@ proxy sends work to such an account only as a last resort:
   A Mac with them off spends no reset, so its work draws usage credits at
   once.
 
-The proxy sends no new work to draw an account's credits once it reads a
-balance of 2,000 or less; requests already sent still draw. An account whose
-balance this Mac has read below 1,000 draws none until its weekly reset,
-whatever it reports later; work still goes to it on its included allowance. Status shows each balance and which account is drawing.
+By default the proxy sends no new work to draw an account's credits once it
+reads a balance of 2,000 or less; requests already sent still draw. An account
+whose balance this Mac has read below half the floor (1,000 by default) draws
+none until its weekly reset, whatever it reports later; work still goes to it
+on its included allowance. Change the floor without restarting with
+`codex-switch credit-floor <credits>` (or `off` for 0, which also disables the
+low-balance stop, or `default` for 2,000). Status shows the floor, each
+balance, and which account is drawing.
 
 The proxy sees only a balance. It cannot tell granted credits from bought
 ones, or whether OpenAI tops the balance up automatically: keep automatic

@@ -68,6 +68,12 @@ func writeDeploymentStatus(output io.Writer, dataDirectory string) {
 	default:
 		fmt.Fprintln(output, "Automatic Codex resets: off")
 	}
+	switch floor, err := accountapi.UsageCreditFloor(dataDirectory); {
+	case err != nil:
+		fmt.Fprintf(output, "Codex usage credit floor: %v\n", err)
+	default:
+		fmt.Fprintf(output, "Codex usage credit floor: %s\n", groupedTokens(int64(floor)))
+	}
 }
 
 // fetchMenuSnapshot reads the snapshot the serving proxy last composed.

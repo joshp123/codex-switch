@@ -43,6 +43,8 @@ func main() {
 		resetCommand(args)
 	case "auto-reset":
 		autoResetCommand(args)
+	case "credit-floor":
+		creditFloorCommand(args)
 	case "serve":
 		serveCommand(args)
 	case "print-codex-config":
@@ -65,7 +67,7 @@ func selectCommand(args []string) (string, []string) {
 		return "status", args
 	}
 	switch args[0] {
-	case "login", "accounts", "remove", "reserve", "reset", "auto-reset", "serve", "status", "print-codex-config", "print-claude-config", "print-t3-config", "print-revision", "print-build":
+	case "login", "accounts", "remove", "reserve", "reset", "auto-reset", "credit-floor", "serve", "status", "print-codex-config", "print-claude-config", "print-t3-config", "print-revision", "print-build":
 		return args[0], args[1:]
 	default:
 		return "status", args
