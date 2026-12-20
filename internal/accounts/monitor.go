@@ -30,21 +30,23 @@ const (
 
 // AccountRoutingFact keeps provider eligibility and its matching credentials in one selection unit.
 type AccountRoutingFact struct {
-	Provider                  Provider
-	ClaudeRestrictions        map[string]ClaudeRestriction
-	AccountKey                store.AccountKey
-	DisplayName               string
-	Reserve                   AccountReserve
-	Credentials               Credentials
-	AccountState              AccountState
-	AccountStateCause         error
-	AllowanceSample           AllowanceSample
-	CreditBalanceBlockedUntil time.Time
+	Provider                   Provider
+	ClaudeRestrictions         map[string]ClaudeRestriction
+	ClaudeSubscriptionInactive bool
+	ClaudeProfileReadAt        time.Time
+	AccountKey                 store.AccountKey
+	DisplayName                string
+	Reserve                    AccountReserve
+	Credentials                Credentials
+	AccountState               AccountState
+	AccountStateCause          error
+	AllowanceSample            AllowanceSample
+	CreditBalanceBlockedUntil  time.Time
 	// UsageCreditFloor overrides DefaultUsageCreditFloor when non-nil.
-	UsageCreditFloor *int
-	ResetCredits     []ResetCredit
-	ResetCreditsReadAt        time.Time
-	RefreshedAt               time.Time
+	UsageCreditFloor   *int
+	ResetCredits       []ResetCredit
+	ResetCreditsReadAt time.Time
+	RefreshedAt        time.Time
 	// Nil means the catalogue has not been observed; an empty slice means no models.
 	SupportedModelSlugs []string
 	// ModelListCause is why the latest model-list read failed; nil after a successful read.
@@ -257,8 +259,13 @@ func keepRequestPathObservations(read, scheduled, latest AccountRoutingFact) Acc
 		read.Reserve = latest.Reserve
 	}
 	if read.Provider == ProviderClaude {
-		read.AllowanceSample = mergeClaudeAllowance(read.AllowanceSample, latest.AllowanceSample)
-		read.ClaudeRestrictions = mergeClaudeRestrictions(read.ClaudeRestrictions, latest.ClaudeRestrictions)
+		if latest.ClaudeProfileReadAt.After(read.ClaudeProfileReadAt) {
+			applyClaudeSubscription(&read, read.AllowanceSample.AccountID, latest.AllowanceSample.Plan, latest.ClaudeSubscriptionInactive, latest.ClaudeProfileReadAt)
+		}
+		if !read.ClaudeSubscriptionInactive {
+			read.AllowanceSample = mergeClaudeAllowance(read.AllowanceSample, latest.AllowanceSample)
+			read.ClaudeRestrictions = mergeClaudeRestrictions(read.ClaudeRestrictions, latest.ClaudeRestrictions)
+		}
 		updateClaudeSharedState(&read, time.Now())
 	}
 	if latest.Credentials != scheduled.Credentials {

@@ -37,6 +37,7 @@ func TestCheckProviderAccessUsesClaudeTokenURL(t *testing.T) {
 	}
 
 	var tokenHits atomic.Int32
+	var profileHits atomic.Int32
 	var usageHits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -44,6 +45,10 @@ func TestCheckProviderAccessUsesClaudeTokenURL(t *testing.T) {
 			tokenHits.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"access_token":"sk-ant-oat01-new","refresh_token":"sk-ant-ort01-new","expires_in":3600}`))
+		case "/api/oauth/profile":
+			profileHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"account":{"uuid":"acct-1","email":"claude@example.com"},"organization":{"uuid":"org-1","organization_type":"claude_max","rate_limit_tier":"default_claude_max_20x","subscription_status":"active","plan_display_name":"Ultra"}}`))
 		case "/api/oauth/usage":
 			usageHits.Add(1)
 			w.Header().Set("Content-Type", "application/json")
@@ -65,8 +70,64 @@ func TestCheckProviderAccessUsesClaudeTokenURL(t *testing.T) {
 	if tokenHits.Load() != 1 {
 		t.Fatalf("expected 1 hit to custom Claude token URL, got %d", tokenHits.Load())
 	}
+	if profileHits.Load() != 1 {
+		t.Fatalf("expected 1 hit to Claude profile URL, got %d", profileHits.Load())
+	}
 	if usageHits.Load() != 1 {
 		t.Fatalf("expected 1 hit to Claude usage URL, got %d", usageHits.Load())
+	}
+}
+
+func TestCheckProviderAccessAllowsInactiveClaudeSubscription(t *testing.T) {
+	dataDir := t.TempDir()
+	accountDir := filepath.Join(dataDir, "account-1")
+	if err := os.MkdirAll(accountDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	auth := map[string]any{
+		"provider":        "claude",
+		"access_token":    "sk-ant-oat01-valid",
+		"refresh_token":   "sk-ant-ort01-valid",
+		"expires_at":      time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		"account_id":      "acct-1",
+		"organization_id": "org-1",
+		"email":           "free-claude@example.com",
+		"plan":            "Ultra",
+	}
+	raw, _ := json.Marshal(auth)
+	if err := os.WriteFile(filepath.Join(accountDir, "auth.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var profileHits atomic.Int32
+	var usageHits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/oauth/profile":
+			profileHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"account":{"uuid":"acct-1","email":"free-claude@example.com"},"organization":{"uuid":"org-1","organization_type":"claude_free","billing_type":"none","rate_limit_tier":"default_claude_ai","subscription_status":"canceled"}}`))
+		case "/api/oauth/usage":
+			usageHits.Add(1)
+			http.Error(w, `{"type":"error","error":{"type":"permission_error","message":"OAuth authentication is currently not allowed for this organization."}}`, http.StatusForbidden)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	origin, _ := url.Parse(server.URL)
+
+	monitor := NewMonitor(dataDir, origin, "", server.Client(), nil)
+	monitor.SetClaudeUpstreamOrigin(origin)
+
+	if err := monitor.CheckProviderAccess(context.Background()); err != nil {
+		t.Fatalf("CheckProviderAccess failed for expired Claude account: %v", err)
+	}
+	if profileHits.Load() != 1 {
+		t.Fatalf("expected 1 hit to Claude profile URL, got %d", profileHits.Load())
+	}
+	if usageHits.Load() != 0 {
+		t.Fatalf("expected 0 hits to Claude usage URL for inactive subscription, got %d", usageHits.Load())
 	}
 }
 

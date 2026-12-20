@@ -17,6 +17,8 @@ import (
 func describeAccountAvailabilityChange(previous, current AccountRoutingFact, email string) string {
 	firstObservation := previous.AccountKey == ""
 	stateChanged := previous.AccountState != current.AccountState
+	subscriptionChanged := previous.ClaudeSubscriptionInactive != current.ClaudeSubscriptionInactive
+	planChanged := previous.AllowanceSample.Plan != current.AllowanceSample.Plan
 	modelListChanged := (previous.SupportedModelSlugs == nil) != (current.SupportedModelSlugs == nil)
 	allowanceReadChanged := allowanceReadFailing(previous) != allowanceReadFailing(current)
 	modelListReadChanged := (previous.ModelListCause == nil) != (current.ModelListCause == nil)
@@ -25,7 +27,7 @@ func describeAccountAvailabilityChange(previous, current AccountRoutingFact, ema
 	reserveChanged := ReserveStatus(previous, now) != reserveReason
 	storedResets := describeStoredResets(current, now)
 	storedResetsChanged := describeStoredResets(previous, now) != storedResets
-	if !firstObservation && !stateChanged && !modelListChanged && !allowanceReadChanged && !modelListReadChanged && !reserveChanged && !storedResetsChanged {
+	if !firstObservation && !stateChanged && !subscriptionChanged && !planChanged && !modelListChanged && !allowanceReadChanged && !modelListReadChanged && !reserveChanged && !storedResetsChanged {
 		return ""
 	}
 	identity := current.DisplayName
@@ -65,7 +67,9 @@ func describeAccountAvailabilityChange(previous, current AccountRoutingFact, ema
 	default:
 		state = "state " + string(current.AccountState)
 	}
-	if reserveReason != "" && current.AccountState.Eligible() {
+	if current.Provider == ProviderClaude && current.ClaudeSubscriptionInactive && current.AccountState.Eligible() {
+		state = "no active Claude subscription"
+	} else if reserveReason != "" && current.AccountState.Eligible() {
 		state = reserveReason
 	}
 	line := identity + ": " + state

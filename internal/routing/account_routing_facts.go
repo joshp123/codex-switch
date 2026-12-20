@@ -17,4 +17,5 @@ type AccountRoutingFactsSource interface {
 	ResetCreditComesFirst() bool
 	ExcludeUnsupportedAccountModel(accountKey store.AccountKey, modelSlug string)
 	RefreshAccountCredentialsAfterUnauthorized(accountKey store.AccountKey, rejected accounts.Credentials) error
+	RecheckClaudeSubscription(accountKey store.AccountKey) bool
 }

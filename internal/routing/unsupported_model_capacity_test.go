@@ -57,6 +57,7 @@ func (facts capacityWaitFacts) ResetCreditComesFirst() bool        { return fals
 func (facts capacityWaitFacts) RefreshAccountCredentialsAfterUnauthorized(store.AccountKey, accounts.Credentials) error {
 	return nil
 }
+func (facts capacityWaitFacts) RecheckClaudeSubscription(store.AccountKey) bool { return false }
 
 func (facts capacityWaitFacts) ExcludeUnsupportedAccountModel(name store.AccountKey, modelSlug string) {
 	for index := range facts {

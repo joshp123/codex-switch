@@ -467,7 +467,7 @@ func readServingMenuSnapshot(dataDirectory string, router *routing.TaskRouter, m
 		account.Provider = menupb.Provider_PROVIDER_CHATGPT
 		if identity.Provider == accountapi.ProviderClaude {
 			account.Provider = menupb.Provider_PROVIDER_CLAUDE
-			account.OffersConfiguredModel = true
+			account.OffersConfiguredModel = !fact.ClaudeSubscriptionInactive
 			if !identity.SignInEndsAt.IsZero() {
 				account.SignInEndsAt = timestamppb.New(identity.SignInEndsAt)
 			}

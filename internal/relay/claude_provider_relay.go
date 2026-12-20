@@ -68,6 +68,15 @@ func (handler *TrafficRelayHandler) observeClaudeRejection(request *routedRelayR
 		response.Status = "503 Service Unavailable"
 		response.Header.Set("Retry-After", "1")
 		response.Header.Set("X-Should-Retry", "true")
+	case http.StatusForbidden:
+		head := peekResponseBody(response)
+		log.Printf("%s: Anthropic answered %s with HTTP %d%s", describeModelRequest(request.taskID, request.client, request.routeDecision.DisplayName), request.modelSlug, response.StatusCode, describeRejection(response.Header, head))
+		if handler.taskRouter.ReportClaudeForbiddenTurn(request.routeDecision.AccountKey, request.modelSlug) {
+			response.StatusCode = http.StatusServiceUnavailable
+			response.Status = "503 Service Unavailable"
+			response.Header.Set("Retry-After", "1")
+			response.Header.Set("X-Should-Retry", "true")
+		}
 	default:
 		head := peekResponseBody(response)
 		log.Printf("%s: Anthropic answered %s with HTTP %d%s", describeModelRequest(request.taskID, request.client, request.routeDecision.DisplayName), request.modelSlug, response.StatusCode, describeRejection(response.Header, head))

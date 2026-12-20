@@ -179,6 +179,8 @@ def run_group(name):
         if name == "claude-newer-client":
             system.extra = [f"claude-grant {NEWER_CLAUDE_CODE}"]
             rig.CLAUDE_USAGE_READ_SECONDS = 1  # so the read after the newer Claude Code's request comes at once
+        if name == "claude-free":
+            rig.CLAUDE_USAGE_READ_SECONDS = 1  # so subscription downgrade and recovery are observed at once
         # The proxy reads credits every five minutes, so the credits these groups test are there from the start.
         if name in ("resets", "auto-reset", "cold-reset", "authority-off", "authority-rollback", "secrets", "reset-refused", "reset-unconfirmed"):
             system.credits = reset_credits()
@@ -660,6 +662,40 @@ def status_shows_when_a_claude_sign_in_ends(system):
         raise Failure(f'Status did not show "{shown}":\n{rig.proxy_command("status")}')
     block = next(part for part in status.split('\n\n') if auth['email'] in part)
     return f'Anthropic renewed {account} and said its sign-in ends in 28 days. The proxy stored {stored}, and status showed:\n{block.strip()}'
+
+
+def claude_downgrade_to_free_excludes_the_account(system):
+    """When a Claude subscription expires to Free, the proxy stops routing to it, excludes it from the pool, and recovers it if re-subscribed"""
+    require_available_claude_accounts(2)
+    session = str(uuid.uuid4())
+    first = rig.run_claude(session)
+    task = 'claude:code:' + session
+    expired = rig.pinned_account(task)
+    auth_path = rig.RUN / 'data' / expired / 'auth.json'
+    email = json.loads(auth_path.read_text())['email']
+    with simulating(system, f'claude-free {expired}'):
+        second = rig.run_claude(session, must_succeed=False, resume=True)
+        moved_to = rig.pinned_account(task)
+        if second.get('is_error') or moved_to == expired:
+            raise Failure(f'After {expired} downgraded to Free, resume stayed on {moved_to} or failed: {second.get("result")!r}')
+        status = rig.wait_for(
+            lambda: (lambda text: text if f'{email} · Free · unavailable: no active Claude subscription' in text else None)(rig.proxy_command('status')),
+            f'status to mark {expired} as Free and unavailable', timeout=15,
+        )
+        block = next(part for part in status.split('\n\n') if email in part)
+        if '5 of 6 accounts can take new work.' not in status:
+            raise Failure(f'Status did not exclude expired Claude account from available count:\n{status}')
+        if 'weekly' in block or '5-hour' in block:
+            raise Failure(f'Expired Claude account still showed stale allowance windows:\n{block}')
+    received = [claude_tokens(first), claude_tokens(second)]
+    system.records.append(('Claude Code task after subscription expiry', task, lambda: received, None))
+    recovered = rig.wait_for(
+        lambda: (lambda text: text if f'{email} · Ultra · available' in text else None)(rig.proxy_command('status')),
+        f'status to restore {expired} to Ultra after re-subscription', timeout=15,
+    )
+    recovered_block = next(part for part in recovered.split('\n\n') if email in part)
+    return (f'A Claude task started on {expired}, which then expired to Free. Resuming moved to {moved_to} with no error.\n'
+            f'Status showed:\n{block.strip()}\nAfter re-subscribing, status showed:\n{recovered_block.strip()}')
 
 
 def require_available_claude_accounts(count):
@@ -2086,6 +2122,7 @@ GROUPS = [
     ('claude-limited', 'cli', [claude_limit_reaches_the_client_at_once]),
     ('claude-sign-out', 'cli', [claude_sign_out_logs_what_anthropic_said]),
     ('claude-sign-in-end', 'cli', [status_shows_when_a_claude_sign_in_ends]),
+    ('claude-free', 'cli', [claude_downgrade_to_free_excludes_the_account]),
     ('retire', 'cli', [retiring_proxy_keeps_only_working_connections]),
     ('outage', 'cli', [provider_outage_blocks_neither_restart_nor_release]),
     ('failed-release', 'cli', [failed_release_steps_aside]),

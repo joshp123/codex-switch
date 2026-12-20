@@ -256,6 +256,8 @@ func accountAccessProblem(fact accounts.AccountRoutingFact) AccountUnavailabilit
 		return AccountUnavailability{Reason: "signed out; run: " + command + fmt.Sprintf("%q", fact.DisplayName)}
 	case !accountCredentialsUsable(fact.Credentials) || fact.AccountState == accounts.AccountCredentialsUnavailable:
 		return AccountUnavailability{Reason: withCause("cannot read its saved login", fact.AccountStateCause)}
+	case fact.Provider == accounts.ProviderClaude && fact.ClaudeSubscriptionInactive:
+		return AccountUnavailability{Reason: "no active Claude subscription"}
 	case !fact.AccountState.Eligible() && fact.AccountState != accounts.AccountLimited:
 		return AccountUnavailability{Reason: "account state " + string(fact.AccountState)}
 	}

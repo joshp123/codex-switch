@@ -92,7 +92,7 @@ func Handler(capability, directory string, monitor *accounts.Monitor, next http.
 				var message proto.Message
 				switch call.Url {
 				case claudeUsageURL:
-					if !fact.AllowanceSample.ObservedAt.IsZero() {
+					if !fact.ClaudeSubscriptionInactive && !fact.AllowanceSample.ObservedAt.IsZero() {
 						message = claudeUsage(fact.AllowanceSample)
 					}
 				case codexUsageURL:

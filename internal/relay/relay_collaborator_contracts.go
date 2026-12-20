@@ -16,6 +16,7 @@ type TaskRouter interface {
 	ReportUnsupportedModel(id store.TaskID, served store.AccountKey, modelSlug string) bool
 	ReportExhaustedTurn(id store.TaskID, served store.AccountKey, resetsAt time.Time) string
 	ReportUnauthorizedTurn(served store.AccountKey, rejected accounts.Credentials)
+	ReportClaudeForbiddenTurn(served store.AccountKey, modelSlug string) bool
 	ClaudePoolCapacity(modelSlug string) (accountFree bool, availableAgainAt time.Time, limitClaim string, err error)
 }
 

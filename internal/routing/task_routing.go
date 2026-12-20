@@ -238,6 +238,30 @@ func (router *TaskRouter) ReportUnauthorizedTurn(servedAccountKey store.AccountK
 	}
 }
 
+// ReportClaudeForbiddenTurn checks Anthropic's profile after an HTTP 403 on a
+// Claude model request. If Anthropic confirms the account has no active
+// subscription and another Claude account can take work now or after a reset,
+// it returns true so the relay tells the client to retry on another account.
+func (router *TaskRouter) ReportClaudeForbiddenTurn(servedAccountKey store.AccountKey, modelSlug string) bool {
+	if !router.accountFacts.RecheckClaudeSubscription(servedAccountKey) {
+		return false
+	}
+	accountFree, availableAgainAt, _, err := router.ClaudePoolCapacity(modelSlug)
+	if err != nil {
+		log.Printf("%s: no active Claude subscription; could not read the pool: %v", router.accountDisplayName(servedAccountKey), err)
+		return false
+	}
+	if accountFree {
+		log.Printf("%s: no active Claude subscription; the client's retry goes to another account", router.accountDisplayName(servedAccountKey))
+		return true
+	}
+	if !availableAgainAt.IsZero() {
+		log.Printf("%s: no active Claude subscription; no other account is free yet", router.accountDisplayName(servedAccountKey))
+		return true
+	}
+	return false
+}
+
 func (router *TaskRouter) reportExhaustedTaskPin(taskID store.TaskID, servedAccountKey store.AccountKey, resetsAt time.Time) (string, error) {
 	limitReached := fmt.Sprintf("%s hit its usage limit%s", router.accountDisplayName(servedAccountKey), resetSuffix(resetsAt))
 	if err := router.storeDatabase.RecordAccountReportedReset(servedAccountKey, resetsAt, router.currentTime().UTC()); err != nil {

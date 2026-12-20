@@ -33,7 +33,14 @@ func (monitor *Monitor) CheckProviderAccess(ctx context.Context) error {
 			if err == nil {
 				read := func() error {
 					if account.Provider == ProviderClaude {
-						_, _, err := monitor.readClaudeAllowance(readContext, account, credentials)
+						profile, _, err := monitor.readClaudeProfile(readContext, credentials)
+						if err != nil {
+							return err
+						}
+						if profile.Organization.subscriptionInactive() {
+							return nil
+						}
+						_, _, err = monitor.readClaudeAllowance(readContext, account, credentials)
 						return err
 					}
 					_, err := monitor.readAllowanceSample(readContext, account, credentials)

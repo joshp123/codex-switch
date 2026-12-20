@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -142,33 +143,99 @@ func SignInClaude(dataDirectory string, replacing store.AccountKey) (PoolAccount
 	return published, err
 }
 
-func readClaudeProfile(ctx context.Context, client *http.Client, auth *claudeAuthFile) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.anthropic.com/api/oauth/profile", nil)
-	if err != nil {
-		return err
+type claudeProfileResponse struct {
+	Account struct {
+		UUID         string `json:"uuid"`
+		Email        string `json:"email"`
+		EmailAddress string `json:"email_address"`
+	} `json:"account"`
+	Organization claudeProfileOrganization `json:"organization"`
+}
+
+type claudeProfileOrganization struct {
+	UUID               string `json:"uuid"`
+	Type               string `json:"organization_type"`
+	Tier               string `json:"rate_limit_tier"`
+	BillingType        string `json:"billing_type"`
+	SubscriptionStatus string `json:"subscription_status"`
+	PlanDisplayName    string `json:"plan_display_name"`
+}
+
+// subscriptionInactive reports whether Anthropic's profile says the account
+// holds no active Claude subscription that can run Claude Code.
+func (organization claudeProfileOrganization) subscriptionInactive() bool {
+	if organization.Type == "claude_free" {
+		return true
 	}
-	setClaudeOAuthHeaders(request, auth.AccessToken)
+	switch organization.SubscriptionStatus {
+	case "canceled", "cancelled", "expired", "inactive", "unpaid":
+		return true
+	}
+	return false
+}
+
+// claudePlanFromProfile derives the display plan name from Anthropic's profile.
+func claudePlanFromProfile(organization claudeProfileOrganization) string {
+	switch {
+	case organization.PlanDisplayName != "":
+		return claudePlanName(organization.PlanDisplayName)
+	case strings.Contains(organization.Tier, "20x"):
+		return claudeUltraPlan
+	case strings.Contains(organization.Tier, "5x"):
+		return "Max 5x"
+	case organization.Type == "claude_free":
+		return "Free"
+	case organization.Type == "claude_pro":
+		return "Pro"
+	case organization.Type == "claude_max":
+		return "Max"
+	case organization.Type == "claude_team":
+		return "Team"
+	case organization.Type == "claude_enterprise":
+		return "Enterprise"
+	default:
+		return claudePlanName(organization.Type)
+	}
+}
+
+func fetchClaudeProfile(ctx context.Context, client *http.Client, endpoint, accessToken, userAgent string) (claudeProfileResponse, time.Time, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return claudeProfileResponse{}, time.Time{}, err
+	}
+	setClaudeOAuthHeaders(request, accessToken)
+	if userAgent != "" {
+		request.Header.Set("User-Agent", userAgent)
+	}
 	response, err := client.Do(request)
 	if err != nil {
-		return err
+		return claudeProfileResponse{}, time.Time{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("Claude profile returned HTTP %d", response.StatusCode)
+		io.Copy(io.Discard, io.LimitReader(response.Body, maximumRefreshResponseBytes))
+		err := fmt.Errorf("Claude profile returned HTTP %d", response.StatusCode)
+		if response.StatusCode == http.StatusUnauthorized {
+			err = signInRequired(err)
+		}
+		if response.StatusCode == http.StatusTooManyRequests {
+			err = fmt.Errorf("%w: %v", errUsageReadThrottled, err)
+		}
+		return claudeProfileResponse{}, claudeRetryAfter(response.Header, time.Now()), err
 	}
-	var profile struct {
-		Account struct {
-			UUID         string `json:"uuid"`
-			Email        string `json:"email"`
-			EmailAddress string `json:"email_address"`
-		} `json:"account"`
-		Organization struct {
-			UUID string `json:"uuid"`
-			Type string `json:"organization_type"`
-			Tier string `json:"rate_limit_tier"`
-		} `json:"organization"`
+	var profile claudeProfileResponse
+	if err := json.NewDecoder(io.LimitReader(response.Body, maximumRefreshResponseBytes)).Decode(&profile); err != nil {
+		return claudeProfileResponse{}, time.Time{}, err
 	}
-	if err := json.NewDecoder(response.Body).Decode(&profile); err != nil {
+	if profile.Organization.Type == "" {
+		return claudeProfileResponse{}, time.Time{}, errors.New("Claude profile omitted organization type")
+	}
+	return profile, time.Time{}, nil
+}
+
+func readClaudeProfile(ctx context.Context, client *http.Client, auth *claudeAuthFile) error {
+	profile, _, err := fetchClaudeProfile(ctx, client, "https://api.anthropic.com/api/oauth/profile", auth.AccessToken, "")
+	if err != nil {
 		return err
 	}
 	if profile.Account.UUID != "" {
@@ -182,11 +249,8 @@ func readClaudeProfile(ctx context.Context, client *http.Client, auth *claudeAut
 	} else if profile.Account.EmailAddress != "" {
 		auth.Email = profile.Account.EmailAddress
 	}
-	auth.Plan = profile.Organization.Type
-	if strings.Contains(profile.Organization.Tier, "20x") {
-		auth.Plan = claudeUltraPlan
-	} else if strings.Contains(profile.Organization.Tier, "5x") {
-		auth.Plan = "Max 5x"
+	if plan := claudePlanFromProfile(profile.Organization); plan != "" {
+		auth.Plan = plan
 	}
 	if auth.AccountID == "" || auth.OrganizationID == "" || auth.Email == "" {
 		return errors.New("Claude profile has incomplete account identity")

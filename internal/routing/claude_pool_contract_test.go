@@ -62,3 +62,59 @@ func TestClaudePlacementForkAndNextRequestLimitKeepProviderAndModel(t *testing.T
 	facts[2].AllowanceSample.Windows[0].ResetsAt = now.Add(-time.Second)
 	route("waiting", "", "claude-opus-5-5", "account-3")
 }
+
+func TestClaudeInactiveSubscriptionExcludedFromRoutingAndMetadata(t *testing.T) {
+	database, err := store.OpenStoreDatabase(filepath.Join(t.TempDir(), "pool.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.CloseStoreDatabase()
+	rememberTestAccounts(t, database, "claude-1", "claude-2")
+	now := time.Now().UTC()
+	if _, err := database.PinTaskAccountIfAbsent(store.TaskAccountPin{TaskID: "pinned-task", AccountKey: "claude-1", PinnedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	facts := capacityWaitFacts{
+		{
+			Provider:                   accounts.ProviderClaude,
+			AccountKey:                 "claude-1",
+			DisplayName:                "Claude 1",
+			AccountState:               accounts.AccountReady,
+			ClaudeSubscriptionInactive: true,
+			Credentials:                accounts.Credentials{AccountID: "claude-1", AccessToken: "test"},
+			AllowanceSample:            accounts.AllowanceSample{Plan: "Free"},
+		},
+		{
+			Provider:        accounts.ProviderClaude,
+			AccountKey:      "claude-2",
+			DisplayName:     "Claude 2",
+			AccountState:    accounts.AccountReady,
+			Credentials:     accounts.Credentials{AccountID: "claude-2", AccessToken: "test"},
+			AllowanceSample: accounts.AllowanceSample{Plan: "Ultra", Windows: []accounts.ReportedWindow{{DurationSeconds: 7 * 86400, UsedPercent: 10, ResetsAt: now.Add(24 * time.Hour)}}},
+		},
+	}
+	router := CreateTaskRouter(database, facts)
+
+	// Pinned model work moves off the inactive account to the active account.
+	decision, err := router.RouteForProviderTask("pinned-task", store.ModelTurnWorkKind, "claude-opus-5-5", accounts.ProviderClaude, "")
+	if err != nil || decision.AccountKey != "claude-2" || !strings.Contains(decision.Assignment, "no active Claude subscription") {
+		t.Fatalf("pinned route = %+v, err = %v", decision, err)
+	}
+
+	// Metadata requests also skip the inactive account.
+	if _, err := database.CompareAndSwapTaskAccountPin("pinned-task", "claude-2", "claude-1", now); err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := router.RouteForProviderTask("pinned-task", store.TaskMetadataWorkKind, "", accounts.ProviderClaude, "")
+	if err != nil || metadata.AccountKey != "claude-2" {
+		t.Fatalf("metadata route = %+v, err = %v", metadata, err)
+	}
+
+	// When every Claude account has no active subscription, no allowance reset frees the pool.
+	facts[1].ClaudeSubscriptionInactive = true
+	_, err = router.RouteForProviderTask("new-task", store.ModelTurnWorkKind, "claude-opus-5-5", accounts.ProviderClaude, "")
+	var exhausted *ClaudePoolExhaustedError
+	if !errors.As(err, &exhausted) || !exhausted.AvailableAgainAt.IsZero() || !strings.Contains(exhausted.AccountProblems, "no active Claude subscription") {
+		t.Fatalf("all-inactive route err = %v", err)
+	}
+}

@@ -432,6 +432,11 @@ func updateClaudeSharedState(fact *AccountRoutingFact, now time.Time) {
 	if fact.AccountState == AccountSignInRequired || fact.AccountState == AccountCredentialsUnavailable {
 		return
 	}
+	if fact.ClaudeSubscriptionInactive {
+		fact.AccountState = AccountReady
+		fact.AllowanceSample.Allowed, fact.AllowanceSample.LimitReached = false, false
+		return
+	}
 	fact.AccountState = AccountReady
 	if fact.AccountStateCause != nil && fact.AllowanceSample.ObservedAt.IsZero() {
 		fact.AccountState = AccountUsageCheckFailed

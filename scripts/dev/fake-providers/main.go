@@ -52,6 +52,7 @@ const (
 	accountsCheckPath  = "/backend-api/wham/accounts/check"
 	claudeMessagesPath = "/v1/messages"
 	claudeUsagePath    = "/api/oauth/usage"
+	claudeProfilePath  = "/api/oauth/profile"
 	claudeTokenPath    = "/v1/oauth/token"
 )
 
@@ -257,6 +258,7 @@ type controls struct {
 	holdUsageReads bool
 	claudeThrottle bool
 	claudeLimited  map[string]bool
+	claudeFree     map[string]bool
 	credits        map[string][]fakeCredit
 	usageCredits   map[string]float64
 	resetSoon      bool
@@ -287,7 +289,7 @@ func (providers *providers) readControls() (controls, error) {
 	if err != nil {
 		return controls{}, errors.New("cannot read simulation control file")
 	}
-	parsed := controls{weeklyUsed: map[string]float64{}, weeklyResets: map[string]int64{}, weeklyIdle: map[string]bool{}, limited: map[string]bool{}, holdResponses: map[string]bool{}, claudeLimited: map[string]bool{}, claudeFableLimited: map[string]bool{}, credits: map[string][]fakeCredit{}, usageCredits: map[string]float64{}}
+	parsed := controls{weeklyUsed: map[string]float64{}, weeklyResets: map[string]int64{}, weeklyIdle: map[string]bool{}, limited: map[string]bool{}, holdResponses: map[string]bool{}, claudeLimited: map[string]bool{}, claudeFree: map[string]bool{}, claudeFableLimited: map[string]bool{}, credits: map[string][]fakeCredit{}, usageCredits: map[string]float64{}}
 	scanner := bufio.NewScanner(strings.NewReader(string(data)))
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
@@ -335,6 +337,8 @@ func (providers *providers) readControls() (controls, error) {
 			parsed.claudeGrantMinimum = fields[1]
 		case len(fields) == 2 && fields[0] == "claude-fable-limited" && providers.knownAlias(fields[1]):
 			parsed.claudeFableLimited[fields[1]] = true
+		case len(fields) == 2 && fields[0] == "claude-free" && providers.knownAlias(fields[1]):
+			parsed.claudeFree[fields[1]] = true
 		case len(fields) == 1 && fields[0] == "http-only":
 			parsed.httpOnly = true
 		case len(fields) == 1 && fields[0] == "break-responses":
@@ -1174,6 +1178,19 @@ func (providers *providers) serveAnthropic(writer http.ResponseWriter, request *
 		providers.logRequest("claude-refresh-refused", request, status)
 		refusal, _ := json.Marshal(map[string]string{"error": "invalid_grant", "error_description": "Refresh token " + refresh.RefreshToken + " not found or invalid"})
 		writeJSON(writer, status, refusal)
+	case request.URL.Path == claudeProfilePath:
+		if controls.claudeFree[alias] {
+			providers.logRequest("claude-profile-free", request, http.StatusOK)
+			writeJSON(writer, http.StatusOK, fmt.Appendf(nil, `{"account":{"uuid":%q,"email":%q,"has_claude_max":false,"has_claude_pro":false},"organization":{"uuid":%q,"organization_type":"claude_free","billing_type":"none","rate_limit_tier":"default_claude_ai","subscription_status":"canceled"}}`,
+				alias+"-account", alias+"@system-test.invalid", alias+"-org"))
+			return
+		}
+		writeJSON(writer, http.StatusOK, fmt.Appendf(nil, `{"account":{"uuid":%q,"email":%q,"has_claude_max":true,"has_claude_pro":false},"organization":{"uuid":%q,"organization_type":"claude_max","billing_type":"stripe_subscription","rate_limit_tier":"default_claude_max_20x","subscription_status":"active","plan_display_name":"Ultra"}}`,
+			alias+"-account", alias+"@system-test.invalid", alias+"-org"))
+	case request.URL.Path == claudeUsagePath && controls.claudeFree[alias]:
+		providers.logRequest("claude-usage-read-forbidden", request, http.StatusForbidden)
+		body, _ := json.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": "permission_error", "message": "OAuth authentication is currently not allowed for this organization." + quotedCredentials(request)}})
+		writeJSON(writer, http.StatusForbidden, body)
 	case request.URL.Path == claudeUsagePath && controls.claudeGrantMinimum != "":
 		writeJSON(writer, http.StatusOK, fmt.Appendf(nil, `{"five_hour":{"utilization":10,"resets_at":%q},"seven_day":{"utilization":20,"resets_at":%q},"cedar_ember":%s}`,
 			time.Now().Add(3*time.Hour).Format(time.RFC3339), time.Now().Add(4*24*time.Hour).Format(time.RFC3339), providers.claudeStoredResets(request, controls.claudeGrantMinimum)))
@@ -1197,6 +1214,10 @@ func (providers *providers) serveAnthropic(writer http.ResponseWriter, request *
 		var message claudeRequest
 		_ = json.Unmarshal(payload, &message)
 		switch {
+		case controls.claudeFree[alias]:
+			providers.logRequest("claude-rejected-free", request, http.StatusForbidden)
+			body, _ := json.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": "permission_error", "message": "OAuth authentication is currently not allowed for this organization." + quotedCredentials(request)}})
+			writeJSON(writer, http.StatusForbidden, body)
 		case controls.claudeFableLimited[alias] && strings.Contains(message.Model, "fable"):
 			providers.logRequest("claude-rejected-fable-limit", request, http.StatusTooManyRequests)
 			weekEnds := strconv.FormatInt(claudeWeekEnd().Unix(), 10)

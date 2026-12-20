@@ -14,13 +14,13 @@ func (router *TaskRouter) routeClaudeMetadata(facts []accounts.AccountRoutingFac
 			return RouteDecision{}, err
 		}
 		if pinned {
-			if fact, present := factForAccount(facts, pin.AccountKey); present && accountCredentialsUsable(fact.Credentials) && fact.AccountState != accounts.AccountSignInRequired {
+			if fact, present := factForAccount(facts, pin.AccountKey); present && accountAccessProblem(fact).Reason == "" {
 				return RouteDecision{AccountKey: fact.AccountKey, DisplayName: fact.DisplayName, Credentials: fact.Credentials}, nil
 			}
 		}
 	}
 	for _, fact := range facts {
-		if accountCredentialsUsable(fact.Credentials) && fact.AccountState != accounts.AccountSignInRequired {
+		if accountAccessProblem(fact).Reason == "" {
 			return RouteDecision{AccountKey: fact.AccountKey, DisplayName: fact.DisplayName, Credentials: fact.Credentials}, nil
 		}
 	}

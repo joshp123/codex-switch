@@ -432,3 +432,186 @@ func TestClaudeLimitNamesTheWindowThatHoldsTheAccount(t *testing.T) {
 
 // claudeTestAccount is the Claude account these tests observe, saved in account-1.
 var claudeTestAccount = PoolAccount{Key: "claude:one@example.test", Folder: "account-1", Provider: ProviderClaude}
+
+func writeClaudeSubscriptionFixture(t *testing.T, home, accountID, orgID, email, plan string) PoolAccount {
+	t.Helper()
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(claudeAuthFile{
+		Provider: ProviderClaude, AccessToken: "sk-ant-oat01-" + accountID, RefreshToken: "sk-ant-ort01-" + accountID,
+		ExpiresAt: time.Now().Add(time.Hour).UTC(), AccountID: accountID, OrganizationID: orgID, Email: email, Plan: plan,
+	})
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	account, err := ReadPoolAccount(home, filepath.Base(home), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account.DisplayName = "Claude 1"
+	return account
+}
+
+func TestClaudeSubscriptionDowngradeIgnoresEmptyProfileAndRecovers(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	data := t.TempDir()
+	accountDir := filepath.Join(data, "account-1")
+	account := writeClaudeSubscriptionFixture(t, accountDir, "acct-1", "org-1", "sub@example.test", "Ultra")
+
+	// Pre-populate a stale cache written by an older build: ReadAfter is in the
+	// future, ProfileReadAt is absent, and stale Ultra windows and resets remain.
+	grants := uint32(1)
+	encoded, _ := json.Marshal(claudeAllowanceCache{
+		Sample: AllowanceSample{
+			AccountID: account.AccountID, Plan: "Max 20x", Allowed: true, ObservedAt: now.Add(-4 * 24 * time.Hour),
+			AvailableResetCredits: &grants, StoredResetsReadAt: now.Add(-4 * 24 * time.Hour),
+			StoredResets: []StoredReset{{Kind: ResetFable, Count: 1, ExpiresAt: now.Add(30 * 24 * time.Hour)}},
+			Windows:      []ReportedWindow{{ObservedAt: now.Add(-4 * 24 * time.Hour), DurationSeconds: 7 * 86400, UsedPercent: 0, ResetsAt: now.Add(6 * time.Hour)}},
+		},
+		ReadAfter: now.Add(4 * time.Minute),
+	})
+	if err := os.WriteFile(filepath.Join(accountDir, "claude-allowance.json"), encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	profileBody := `{"account":{"uuid":"acct-1","email":"sub@example.test"},"organization":{"uuid":"org-1","organization_type":"claude_free","billing_type":"none","rate_limit_tier":"default_claude_ai","subscription_status":"canceled"}}`
+	usageCalls, profileCalls := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/oauth/profile":
+			profileCalls++
+			_, _ = w.Write([]byte(profileBody))
+		case "/api/oauth/usage":
+			usageCalls++
+			fmt.Fprintf(w, `{"seven_day":{"utilization":12,"resets_at":%q}}`, now.Add(5*24*time.Hour).Format(time.RFC3339))
+		case "/v1/oauth/token":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	origin, _ := url.Parse(server.URL)
+
+	monitor := NewMonitor(data, origin, "", server.Client(), monitorTestDatabase(t))
+	monitor.SetClaudeUpstreamOrigin(origin)
+
+	// First read checks profile immediately despite ReadAfter in the future,
+	// wipes stale allowance, and skips /api/oauth/usage.
+	fact := readAccountNow(t, monitor, account)
+	if !fact.ClaudeSubscriptionInactive || fact.AllowanceSample.Plan != "Free" || len(fact.AllowanceSample.Windows) != 0 || len(fact.AllowanceSample.StoredResets) != 0 || !fact.AllowanceSample.ObservedAt.IsZero() {
+		t.Fatalf("downgraded fact = %+v", fact)
+	}
+	if profileCalls != 1 || usageCalls != 0 {
+		t.Fatalf("downgrade calls: profile=%d usage=%d, want 1 and 0", profileCalls, usageCalls)
+	}
+	if line := describeAccountAvailabilityChange(AccountRoutingFact{}, fact, account.Email); !strings.Contains(line, "Free") || !strings.Contains(line, "no active Claude subscription") {
+		t.Fatalf("availability log line = %q", line)
+	}
+
+	// Restarting keeps the confirmed Free state from cache with no network calls,
+	// even if the saved sign-in later expires (invalid_grant).
+	restarted := NewMonitor(data, origin, "", server.Client(), monitorTestDatabase(t))
+	restarted.SetClaudeUpstreamOrigin(origin)
+	restartedFact := readAccountNow(t, restarted, account)
+	if !restartedFact.ClaudeSubscriptionInactive || restartedFact.AllowanceSample.Plan != "Free" || len(restartedFact.AllowanceSample.Windows) != 0 || profileCalls != 1 {
+		t.Fatalf("restarted fact = %+v, profileCalls = %d", restartedFact, profileCalls)
+	}
+	signedOutMonitor := NewMonitor(data, origin, "", server.Client(), monitorTestDatabase(t))
+	signedOutMonitor.SetClaudeUpstreamOrigin(origin)
+	signedOutMonitor.SetClaudeTokenOrigin(origin)
+	expiredAuth, _ := json.Marshal(claudeAuthFile{
+		Provider: ProviderClaude, AccessToken: "sk-ant-oat01-acct-1", RefreshToken: "sk-ant-ort01-acct-1",
+		ExpiresAt: now.Add(-time.Hour), AccountID: "acct-1", OrganizationID: "org-1", Email: "sub@example.test", Plan: "Ultra",
+	})
+	if err := os.WriteFile(filepath.Join(accountDir, "auth.json"), expiredAuth, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	signedOutFact := readAccountNow(t, signedOutMonitor, account)
+	if signedOutFact.AccountState != AccountSignInRequired || !signedOutFact.ClaudeSubscriptionInactive || signedOutFact.AllowanceSample.Plan != "Free" {
+		t.Fatalf("signed-out after downgrade = state:%s inactive:%v plan:%q", signedOutFact.AccountState, signedOutFact.ClaudeSubscriptionInactive, signedOutFact.AllowanceSample.Plan)
+	}
+	writeClaudeSubscriptionFixture(t, accountDir, "acct-1", "org-1", "sub@example.test", "Ultra")
+
+	// An incomplete 200 {} profile must not reactivate a confirmed Free account.
+	profileBody = `{}`
+	if err := restarted.withClaudeAllowanceCache(accountDir, func(c claudeAllowanceCache) (claudeAllowanceCache, error) {
+		c.ProfileReadAfter = now.Add(-time.Minute)
+		return c, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterEmpty := readAccountNow(t, restarted, account)
+	if !afterEmpty.ClaudeSubscriptionInactive || afterEmpty.AllowanceSample.Plan != "Free" || usageCalls != 0 {
+		t.Fatalf("200 {} reactivated Free account: %+v, usageCalls=%d", afterEmpty, usageCalls)
+	}
+
+	// Re-subscribing restores Ultra and reads usage immediately.
+	profileBody = `{"account":{"uuid":"acct-1","email":"sub@example.test"},"organization":{"uuid":"org-1","organization_type":"claude_max","billing_type":"stripe_subscription","rate_limit_tier":"default_claude_max_20x","subscription_status":"active","plan_display_name":"Ultra"}}`
+	if err := restarted.withClaudeAllowanceCache(accountDir, func(c claudeAllowanceCache) (claudeAllowanceCache, error) {
+		c.ProfileReadAfter = now.Add(-time.Minute)
+		return c, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recovered := readAccountNow(t, restarted, account)
+	if recovered.ClaudeSubscriptionInactive || recovered.AllowanceSample.Plan != "Ultra" || len(recovered.AllowanceSample.Windows) != 1 || usageCalls != 1 {
+		t.Fatalf("recovered fact: inactive=%v plan=%q windows=%d usageCalls=%d", recovered.ClaudeSubscriptionInactive, recovered.AllowanceSample.Plan, len(recovered.AllowanceSample.Windows), usageCalls)
+	}
+}
+
+func TestClaudeOverlappingRechecksKeepNewerProfileAndCredentials(t *testing.T) {
+	data := t.TempDir()
+	account := writeClaudeSubscriptionFixture(t, filepath.Join(data, "account-1"), "acct-1", "org-1", "race@example.test", "Ultra")
+	firstStarted, releaseFirst := make(chan struct{}), make(chan struct{})
+	var calls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		calls++
+		if calls == 1 {
+			close(firstStarted)
+			<-releaseFirst
+			_, _ = w.Write([]byte(`{"account":{"uuid":"acct-1","email":"race@example.test"},"organization":{"uuid":"org-1","organization_type":"claude_max","rate_limit_tier":"default_claude_max_20x","subscription_status":"active","plan_display_name":"Ultra"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"account":{"uuid":"acct-1","email":"race@example.test"},"organization":{"uuid":"org-1","organization_type":"claude_free","billing_type":"none","rate_limit_tier":"default_claude_ai","subscription_status":"canceled"}}`))
+	}))
+	defer server.Close()
+	origin, _ := url.Parse(server.URL)
+
+	monitor := NewMonitor(data, origin, "", server.Client(), monitorTestDatabase(t))
+	monitor.SetClaudeUpstreamOrigin(origin)
+	newerCreds := Credentials{AccountID: account.AccountID, AccessToken: "sk-ant-oat01-newer"}
+	monitor.monitoredAccountLocked(account).fact = AccountRoutingFact{
+		Provider: ProviderClaude, AccountKey: account.Key, AccountState: AccountReady,
+		Credentials: newerCreds, AllowanceSample: AllowanceSample{AccountID: account.AccountID, Plan: "Ultra"},
+	}
+
+	firstDone := make(chan bool, 1)
+	go func() { firstDone <- monitor.RecheckClaudeSubscription(account.Key) }()
+	<-firstStarted
+	// Second recheck starts later and finishes first with Free.
+	if !monitor.RecheckClaudeSubscription(account.Key) {
+		t.Fatal("second recheck reported active for claude_free profile")
+	}
+	close(releaseFirst)
+	if !<-firstDone {
+		t.Fatal("older overlapping recheck overrode newer inactive result")
+	}
+	got := currentFact(t, monitor)
+	if !got.ClaudeSubscriptionInactive || got.AllowanceSample.Plan != "Free" || got.Credentials != newerCreds {
+		t.Fatalf("after overlapping rechecks: inactive=%v plan=%q creds=%+v", got.ClaudeSubscriptionInactive, got.AllowanceSample.Plan, got.Credentials)
+	}
+	// An older in-flight background read must also keep the newer Free state.
+	older := AccountRoutingFact{
+		Provider: ProviderClaude, AccountKey: account.Key, AccountState: AccountReady,
+		ClaudeProfileReadAt: got.ClaudeProfileReadAt.Add(-time.Minute),
+		AllowanceSample:     AllowanceSample{AccountID: account.AccountID, Plan: "Ultra", Windows: []ReportedWindow{{DurationSeconds: 7 * 86400, UsedPercent: 5, ResetsAt: time.Now().Add(time.Hour)}}},
+	}
+	if merged := keepRequestPathObservations(older, older, got); !merged.ClaudeSubscriptionInactive || merged.AllowanceSample.Plan != "Free" || len(merged.AllowanceSample.Windows) != 0 {
+		t.Fatalf("older background read overwrote recheck: %+v", merged)
+	}
+}

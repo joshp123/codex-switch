@@ -71,7 +71,13 @@ func (monitor *Monitor) ObserveClaudeResponse(key store.AccountKey, model string
 			incoming.Windows = append(incoming.Windows, window)
 		}
 	}
-	fact.AllowanceSample = mergeClaudeAllowance(fact.AllowanceSample, incoming)
+	if len(incoming.Windows) == 0 && status != http.StatusTooManyRequests {
+		monitor.mutex.Unlock()
+		return
+	}
+	if len(incoming.Windows) > 0 && !fact.ClaudeSubscriptionInactive {
+		fact.AllowanceSample = mergeClaudeAllowance(fact.AllowanceSample, incoming)
+	}
 	fact.ClaudeRestrictions = mergeClaudeRestrictions(nil, fact.ClaudeRestrictions)
 	if status == http.StatusTooManyRequests {
 		restrictClaudeAccountAfterRejection(&fact, model, headers, incoming, now)
@@ -82,7 +88,9 @@ func (monitor *Monitor) ObserveClaudeResponse(key store.AccountKey, model string
 	availabilityChange := describeAccountAvailabilityChange(monitored.fact, fact, "")
 	monitored.fact = fact
 	monitor.mutex.Unlock()
-	monitor.recordWeeklyAllowance(key, incoming)
+	if len(incoming.Windows) > 0 && !fact.ClaudeSubscriptionInactive {
+		monitor.recordWeeklyAllowance(key, incoming)
+	}
 	if availabilityChange != "" {
 		log.Print(availabilityChange)
 	}

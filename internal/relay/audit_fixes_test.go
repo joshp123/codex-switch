@@ -1,10 +1,12 @@
 package relay
 
 import (
+	"io"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/joshp123/codex-switch/internal/routing"
 	"github.com/joshp123/codex-switch/internal/store"
 )
 
@@ -48,5 +50,38 @@ func TestDescribeRejectionTextPreservesHTMLTitleCase(t *testing.T) {
 	got := describeRejectionText(header, body)
 	if !strings.Contains(got, "SecretTokenMixedCase123") {
 		t.Fatalf("describeRejectionText lost original casing: %q", got)
+	}
+}
+
+type claudeForbiddenRouter struct {
+	TaskRouter
+	retry bool
+}
+
+func (r claudeForbiddenRouter) ReportClaudeForbiddenTurn(store.AccountKey, string) bool {
+	return r.retry
+}
+
+func TestObserveClaudeForbiddenRetriesOnlyWhenSubscriptionConfirmedInactive(t *testing.T) {
+	const body = `{"type":"error","error":{"type":"permission_error","message":"OAuth authentication is currently not allowed for this organization."}}`
+	for _, tc := range []struct {
+		retry      bool
+		wantStatus int
+		wantHeader string
+	}{{true, http.StatusServiceUnavailable, "true"}, {false, http.StatusForbidden, ""}} {
+		handler := &TrafficRelayHandler{taskRouter: claudeForbiddenRouter{retry: tc.retry}}
+		req := &routedRelayRequest{
+			taskID: "claude:code:test", client: "claude-cli/2.1.353", workKind: store.ModelTurnWorkKind, modelSlug: "claude-opus-5-5",
+			routeDecision:    routing.RouteDecision{AccountKey: "claude:expired@example.test", DisplayName: "Claude 2"},
+			responseObserver: newTerminalResponseObserver("claude:code:test", "claude-cli/2.1.353", "claude:expired@example.test", nil, &recordingCompletionLedger{}),
+		}
+		resp := &http.Response{StatusCode: http.StatusForbidden, Status: "403 Forbidden", Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
+		if err := handler.observeClaudeRejection(req, resp); err != nil {
+			t.Fatal(err)
+		}
+		gotBody, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != tc.wantStatus || resp.Header.Get("X-Should-Retry") != tc.wantHeader || string(gotBody) != body {
+			t.Fatalf("retry=%v: status=%d header=%q body=%q", tc.retry, resp.StatusCode, resp.Header.Get("X-Should-Retry"), gotBody)
+		}
 	}
 }
