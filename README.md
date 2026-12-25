@@ -429,3 +429,7 @@ Codex are trademarks of OpenAI. Claude is a trademark of Anthropic.
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
+
+---
+
+[For AI agents](https://jjpcodes.com/agents/codex-switch/)
